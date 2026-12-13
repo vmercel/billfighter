@@ -10,6 +10,7 @@ from langgraph.types import Send
 
 from . import llm, rules
 from .config import settings
+from .flow import opt
 from .kb import BY_ID, KB
 from .models import DocInfo, Letter
 from .trace import traced
@@ -90,6 +91,9 @@ def extractor(state: S, config):
     d["denial_reason"] = d["denial_reason"][:300]
     return {"doc": d, "_meta": {"reasoning": f"Read the document and extracted {len(grounded)} line items ({source}), keeping only codes and amounts that literally appear in the text ({dropped} ungrounded values dropped).",
                                 "summary": f"{d['doc_type']}, {len(grounded)} lines, {len(d['denial_codes'])} denial code(s)",
+                                "options": [opt("Use the language model's reading", source == "model", "it found more grounded lines than the parser" if source == "model" else f"ruled out: found fewer lines than the parser ({len(regex)})"),
+                                            opt("Use the deterministic line parser", source == "parser", f"found at least as many lines ({len(regex)}) and keeps repeated lines a model may merge" if source == "parser" else "ruled out: found fewer lines than the model"),
+                                            opt("Ask the user to retype the document", False, "enough structure was recovered")],
                                 "detail": {k: v for k, v in d.items() if k != "lines"} | {"line_count": len(grounded)}}}
 
 
@@ -116,8 +120,11 @@ def rules_retriever(state: S, config):
                         " ".join(d["denial_codes"]), "appeal denial bill itemized"]))
     scored = sorted(((len(q & _toks(k["title"] + " " + k["text"])), k["id"]) for k in KB), reverse=True)
     ids = [i for s, i in scored[:4] if s > 0]
+    cand = [(sc, i) for sc, i in scored[:8]]
     return {"retrieved": ids, "_meta": {"reasoning": "Searched the curated knowledge base of public rules (statutes, regulations, CMS and X12 references) for entries relevant to this document.",
-                                        "summary": f"{len(ids)} rule(s) retrieved", "detail": {"ids": ids, "titles": [BY_ID[i]["title"] for i in ids]}}}
+                                        "summary": f"{len(ids)} rule(s) retrieved",
+                                        "options": [opt(f"{i} {BY_ID[i]['title'][:48]}", i in ids, f"relevance score {sc}" + ("" if i in ids else ", below the top 4")) for sc, i in cand],
+                                        "detail": {"ids": ids, "titles": [BY_ID[i]["title"] for i in ids]}}}
 
 
 # ---------------------------------------------------------------- strategist (control)
@@ -153,6 +160,10 @@ def strategist(state: S, config):
     return {"jobs": jobs, "outcome": "" if jobs else "no_issues",
             "_meta": {"reasoning": why + (" Appeal for denial codes " + ", ".join(x["code"] for x in appealable) + "." if appealable else "")
                       + (f" Billing dispute for {len(billing)} finding(s)." if billing else ""), "summary": "-> " + (", ".join(f"drafter_{j}" for j in jobs) or "packager"),
+                      "options": [opt("Draft an appeal letter to the insurer", "appeal" in jobs, "a denial code is appealable: " + ", ".join(x["code"] for x in appealable) if appealable else "ruled out: no appealable denial code in the document"),
+                                  opt("Draft a billing-dispute letter to the provider", "billing_dispute" in jobs, f"{len(billing)} possible billing error(s) found" if billing else "ruled out: no billing errors above low severity"),
+                                  opt("Draft both letters in parallel", len(jobs) == 2, "both a denial and billing errors exist" if len(jobs) == 2 else "ruled out: only one problem type applies"),
+                                  opt("Write no letter, give a checklist only", not jobs, "nothing warrants a letter" if not jobs else "ruled out: there is something to dispute")],
                       "detail": {"jobs": list(jobs), "kb": {j: v["kb"] for j, v in jobs.items()}}}}
 
 
@@ -248,7 +259,10 @@ def verifier(state: S, config):
     ok = not fix
     return {"fix": fix, "retry": retry, "revisions": rev + (1 if retry else 0), "verdict": {"ok": ok, "checks": total, "passed": passed, "per_letter": per},
             "_meta": {"reasoning": "Checked every citation exists in the knowledge base, every dollar amount and procedure code appears in your document, every denial code is addressed, no personal identifiers, and a clear request is made.",
-                      "summary": (f"PASS {passed}/{total}" if ok else f"FAIL {passed}/{total}" + (" -> revise" if retry else " -> flagged")), "detail": per}}
+                      "summary": (f"PASS {passed}/{total}" if ok else f"FAIL {passed}/{total}" + (" -> revise" if retry else " -> flagged")),
+                      "options": [opt("Approve and package", not retry, "all checks passed" if ok else "revision budget spent; shipped with the issues flagged" if not retry else "ruled out: checks failed"),
+                                  opt("Send the letter back to its drafter", retry, "a check failed and one revision is available: " + "; ".join(i for v in fix.values() for i in v[:1])[:120] if retry else "ruled out: " + ("nothing to fix" if ok else "revision already used"))],
+                      "detail": per}}
 
 
 def verify_route(state: S):

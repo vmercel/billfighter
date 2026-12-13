@@ -28,10 +28,10 @@ def _finish(sid: int, status: str, t0: float, meter, before: tuple, meta: dict) 
     tin0, tout0, cost0, hits0, m0 = before
     store.execute(
         "UPDATE steps SET status=?, t_end=?, dur_ms=?, tokens_in=?, tokens_out=?, cost_usd=?, models=?, cache_hits=?, "
-        "reasoning=?, summary=?, detail=? WHERE id=?",
+        "reasoning=?, summary=?, detail=?, options=? WHERE id=?",
         (status, time.time(), int((time.time() - t0) * 1000), meter.tin - tin0, meter.tout - tout0, meter.cost_usd - cost0,
          ",".join(meter.models[m0:]), meter.cache_hits - hits0, meta.get("reasoning", ""), str(meta.get("summary", ""))[:300],
-         json.dumps(clip(meta.get("detail", {})), default=str), sid))
+         json.dumps(clip(meta.get("detail", {})), default=str), json.dumps(clip(meta.get("options", []), 200), default=str), sid))
 
 
 def traced(node, agent: str, kind: str, after=None):

@@ -25,6 +25,10 @@ def conn() -> sqlite3.Connection:
         _conn.execute("PRAGMA journal_mode=WAL")
         _conn.execute("PRAGMA busy_timeout=5000")
         _conn.executescript(SCHEMA)
+        try:
+            _conn.execute("ALTER TABLE steps ADD COLUMN options TEXT DEFAULT '[]'")
+        except sqlite3.OperationalError:
+            pass
         _conn.commit()
     return _conn
 

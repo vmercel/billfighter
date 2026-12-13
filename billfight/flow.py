@@ -12,7 +12,7 @@ COLORS = {"success": ("#e6f4ea", "#1e8e3e"), "running": ("#e8f0fe", "#1a73e8"), 
 ICON = {"success": "&#10004;", "running": "&#9203;", "failed": "&#10006;", "pending": "&#9208;"}
 EMOJI = {"success": "✅", "running": "⏳", "failed": "❌", "pending": "⏸️"}
 SHAPE = {"memory": "cylinder", "rag": "cylinder", "control": "hexagon", "check": "box", "guardrail": "box", "llm": "box", "action": "box"}
-COLS = "id,thread_id,node,agent,kind,status,t_start,t_end,dur_ms,tokens_in,tokens_out,cost_usd,models,cache_hits,parents,reasoning,summary,detail,attempt"
+COLS = "id,thread_id,node,agent,kind,status,t_start,t_end,dur_ms,tokens_in,tokens_out,cost_usd,models,cache_hits,parents,reasoning,summary,detail,attempt,options"
 
 
 def load_steps(tid: str) -> list[dict]:
@@ -20,6 +20,7 @@ def load_steps(tid: str) -> list[dict]:
     for r in store.query(f"SELECT {COLS} FROM steps WHERE thread_id=? ORDER BY id", (tid,)):
         d = dict(zip(COLS.split(","), r, strict=True))
         d["parents"], d["detail"] = json.loads(d["parents"] or "[]"), json.loads(d["detail"] or "{}")
+        d["options"] = json.loads(d["options"] or "[]")
         out.append(d)
     return out
 
@@ -59,6 +60,19 @@ def build_dot(steps: list[dict], pending: str | None = None) -> str:
         for p in s["parents"]:
             if p in ids:
                 L.append(f'n{p} -> n{s["id"]};')
+    for s in steps:  # options that were on the table: chosen bold green, rejected faded (the UI panel blurs them)
+        if not s.get("options"):
+            continue
+        rows = []
+        for o in s["options"]:
+            if o["chosen"]:
+                rows.append(f'<tr><td align="left"><font color="#1e8e3e"><b>&#10004; {_e(o["option"])}</b></font></td></tr>')
+            else:
+                rows.append(f'<tr><td align="left"><font color="#c4c7c5"><i>&#10007; {_e(o["option"])}</i></font></td></tr>')
+        L.append(f'o{s["id"]} [shape=plain, label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="3" color="#dadce0" bgcolor="#fafafa">'
+                 f'<tr><td><font point-size="8" color="#80868b">options considered</font></td></tr>{"".join(rows)}</table>>];')
+        L.append(f'n{s["id"]} -> o{s["id"]} [style=dotted, arrowhead=none, color="#bdc1c6", constraint=false];')
+        L.append(f'{{rank=same; n{s["id"]}; o{s["id"]};}}')
     if pending:
         fill, border = COLORS["pending"]
         L.append(f'pending [label=<<font color="{border}"><b>{ICON["pending"]}</b></font> <b>{_e(pending)}</b><br/>'
@@ -109,3 +123,21 @@ def handoffs(hours: int = 24) -> pd.DataFrame:
             if p in name:
                 counts[(name[p], n)] = counts.get((name[p], n), 0) + 1
     return pd.DataFrame([{"From": a, "To": b, "Handoffs": c} for (a, b), c in sorted(counts.items(), key=lambda x: -x[1])])
+
+
+def options_html(options: list[dict]) -> str:
+    """The options the agent had, as HTML: the chosen one in green, rejected ones blurred (hover to reveal)."""
+    css = ("<style>.opt{padding:6px 10px;margin:4px 0;border-radius:6px;font-size:14px}"
+           ".opt.yes{background:#e6f4ea;border:1px solid #1e8e3e}"
+           ".opt.no{background:#f1f3f4;border:1px dashed #bdc1c6;filter:blur(4px);opacity:.75;transition:all .2s}"
+           ".opt.no:hover{filter:none;opacity:1}</style>")
+    rows = []
+    for o in options:
+        cls = "yes" if o["chosen"] else "no"
+        mark = "&#10004; <b>CHOSEN</b> " if o["chosen"] else "&#10007; not taken "
+        rows.append(f'<div class="opt {cls}">{mark}<b>{_e(o["option"])}</b><br/><small>{_e(o.get("why", ""))}</small></div>')
+    return css + "".join(rows)
+
+
+def opt(option: str, chosen: bool, why: str = "") -> dict:
+    return {"option": option, "chosen": bool(chosen), "why": why}
