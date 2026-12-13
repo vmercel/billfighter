@@ -17,6 +17,23 @@ from billfight.sample import SAMPLE
 st.set_page_config(page_title="BillFighter", page_icon="🧾", layout="wide")
 st.title("🧾 BillFighter")
 st.caption("Upload or paste a medical bill, EOB or denial letter. Agents audit it for errors, explain the denial, and draft appeal and dispute letters grounded in real rules.")
+def _secrets() -> dict:
+    try:
+        return dict(st.secrets)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+_qp = st.query_params
+if "code" in _qp and "state" in _qp:
+    from billfight import mailer
+    try:
+        who = mailer.handle_callback(_qp["code"], _qp["state"], _secrets())
+        st.success(f"Connected{' as ' + who if who else ''}. Close this tab and go back to the BillFighter tab, then click \"I have connected\".")
+    except Exception as e:  # noqa: BLE001
+        st.error(f"Could not connect: {type(e).__name__}. Go back to the BillFighter tab and try again.")
+    st.stop()
+
 if kill_switch():
     st.error("Kill switch is ON. Runs are disabled.")
     st.stop()
@@ -61,6 +78,35 @@ def pick_run(key: str) -> str | None:
     return st.selectbox("Run", list(labels), format_func=labels.get, key=key)
 
 
+def _card_ui() -> None:
+    from billfight import card as cardmod
+    with st.expander("🪪 Add my insurance card (optional)", expanded=False):
+        st.caption("The photo is read on the server in memory, never saved, and never sent to an AI model. Fields are filled into your letters locally.")
+        img = st.file_uploader("Front of your card (photo or screenshot)", type=["png", "jpg", "jpeg", "webp"], key="card_img")
+        if img is not None and st.session_state.get("_card_name") != (img.name, img.size):
+            st.session_state["_card_name"] = (img.name, img.size)
+            try:
+                st.session_state["card"] = cardmod.parse_card(cardmod.ocr_image(img.getvalue()))
+                st.session_state["_card_msg"] = "Read your card. Please check every field."
+            except Exception as e:  # noqa: BLE001
+                st.session_state["card"] = dict.fromkeys(cardmod.FIELDS, "")
+                st.session_state["_card_msg"] = f"Could not read the image ({type(e).__name__}). Type the fields in yourself."
+        if "card" in st.session_state:
+            st.info(st.session_state.get("_card_msg", ""))
+            labels = {"payer": "Insurance company", "member_name": "Member name", "member_id": "Member ID", "group": "Group number", "plan": "Plan", "rx_bin": "Rx BIN", "rx_pcn": "Rx PCN", "payer_phone": "Member services phone"}
+            for k, lab in labels.items():
+                st.session_state["card"][k] = st.text_input(lab, st.session_state["card"].get(k, ""), key=f"card_{k}")
+            st.checkbox("Fill these into my letters", key="card_use", value=True)
+            if st.button("Remove card details", key="card_clear"):
+                for k in ["card", "_card_name", "_card_msg"]:
+                    st.session_state.pop(k, None)
+                st.rerun()
+
+
+def _card_for_letters() -> dict:
+    return st.session_state.get("card", {}) if st.session_state.get("card_use", True) else {}
+
+
 def read_upload(f) -> str:
     if f.name.lower().endswith(".pdf"):
         from pypdf import PdfReader
@@ -94,7 +140,57 @@ def _delivery_ui(r: dict) -> None:
                     except Exception as e:  # noqa: BLE001
                         st.error(f"Could not send: {type(e).__name__}. Use the download instead.")
         else:
-            st.caption("Email delivery is not configured on this deployment, so use the download.")
+            st.caption("One-time email delivery is not configured on this deployment, so use the download.")
+    _own_mail_ui(files, r)
+
+
+def _own_mail_ui(files: dict, r: dict) -> None:
+    from billfight import mailer
+    sec = _secrets()
+    provs = [p for p in mailer.PROVIDERS if mailer.configured(sec, p)]
+    st.markdown("#### Send it from my own email (you approve first)")
+    if not provs:
+        st.caption("Sending from your own mailbox is not configured on this deployment. Use the download or the one-time email above.")
+        return
+    tok = st.session_state.get("mail_token")
+    if not tok:
+        st.caption("Connect your mailbox with send-only permission. BillFighter cannot read your mail, and the connection is dropped when you close the tab.")
+        cols = st.columns(len(provs) + 1)
+        for col, p in zip(cols, provs, strict=False):
+            if f"oauth_{p}" not in st.session_state:
+                st.session_state[f"oauth_{p}"] = mailer.start(p, sec)
+            col.link_button("Connect " + mailer.PROVIDERS[p]["label"], st.session_state[f"oauth_{p}"][0])
+        if cols[-1].button("I have connected", key="mail_claim"):
+            for p in provs:
+                t = mailer.claim(st.session_state[f"oauth_{p}"][1])
+                if t:
+                    st.session_state["mail_token"] = t
+                    st.rerun()
+            st.warning("Not connected yet. Finish the sign-in in the other tab, then click again.")
+        return
+    st.success(f"Connected: sending as {tok['email'] or 'your mailbox'}")
+    card = _card_for_letters()
+    c1, c2 = st.columns(2)
+    to = c1.text_input("To (your insurer's or the provider's billing / appeals email)", key="own_to")
+    subj = c2.text_input("Subject", "Billing review request" + (f" (member ID {card['member_id']})" if card.get("member_id") else ""), key="own_subj")
+    body = st.text_area("Message", "Hello,\n\nPlease find my letter and supporting action plan attached. Please confirm receipt in writing and tell me the next steps and deadlines.\n\nSincerely,\n" + (card.get("member_name") or "[YOUR NAME]"), height=150, key="own_body")
+    pick = st.multiselect("Attachments", list(files), default=[n for n in files if n.endswith("_letter.docx")], key="own_att")
+    st.caption("Preview: from " + (tok["email"] or "you") + " to " + (to or "...") + " with " + (", ".join(pick) or "no attachments"))
+    ok = st.checkbox("I have read the letters, filled in every [BRACKET], and approve sending this email from my account.", key="own_ok")
+    if st.button("✉ Send from my account", disabled=not ok, type="primary", key="own_send"):
+        n = st.session_state.get("mail_n", 0)
+        if n >= 3:
+            st.warning("Email limit reached for this session.")
+        else:
+            try:
+                mailer.send(tok, to, subj, body, {k: files[k] for k in pick})
+                st.session_state["mail_n"] = n + 1
+                st.success("Sent from your account. It is also in your Sent folder.")
+            except Exception as e:  # noqa: BLE001
+                st.error(f"Could not send: {type(e).__name__}. {e if isinstance(e, (ValueError, PermissionError)) else 'Reconnect and try again, or use the download.'}")
+    if st.button("Disconnect my mailbox", key="mail_off"):
+        st.session_state.pop("mail_token", None)
+        st.rerun()
 
 
 def _feedback(tid) -> None:
@@ -114,6 +210,7 @@ with tab_main:
     with c2:
         up = st.file_uploader("Upload a PDF or text file", type=["pdf", "txt"], help="Scanned images are not supported. Paste the text instead.")
         names = st.text_input("Your name(s), comma separated (so they can be removed)", placeholder="Jane Doe, Jane Q. Doe")
+        _card_ui()
         if st.button("Try a synthetic example"):
             st.session_state.doc_text = SAMPLE
             st.rerun()
@@ -158,10 +255,17 @@ with tab_main:
                 st.caption("Basis: " + ", ".join(next(k["cite"] for k in KB if k["id"] == i) for i in d["kb"]))
         if r["letters"]:
             st.subheader("Your letters (edit, fill in the [brackets], then send)")
+            from billfight import card as cardmod
+            _cd = _card_for_letters()
+            _sig = (st.session_state.get("tid"), tuple(sorted(_cd.items())))
+            if st.session_state.get("_fillsig") != _sig:
+                st.session_state["_fillsig"] = _sig
+                for k, let in r["letters"].items():
+                    st.session_state[f"letter_{k}"] = cardmod.apply_to_letter(let["text"], _cd)
             tabs = st.tabs([k.replace("_", " ").title() for k in r["letters"]])
-            for t, (k, let) in zip(tabs, r["letters"].items(), strict=True):
+            for t, k in zip(tabs, r["letters"], strict=True):
                 with t:
-                    txt = st.text_area("Letter", let["text"], height=420, key=f"letter_{k}", label_visibility="collapsed")
+                    txt = st.text_area("Letter", height=420, key=f"letter_{k}", label_visibility="collapsed")
                     st.download_button("⬇ Download (.txt)", txt, file_name=f"{k}_letter.txt", key=f"dl_{k}")
         _delivery_ui(r)
         _feedback(st.session_state.get("tid"))

@@ -7,6 +7,11 @@ Find billing errors and fight insurance denials. Paste or upload a medical bill,
 
 **Live app:** https://billfighter.streamlit.app
 
+## Insurance card and sending from your own email
+
+- **Card upload:** a photo of your card is read on the server with local OCR (no AI model sees it, nothing is stored). You confirm the fields, and member name, ID, group and insurer are filled into your letters locally after the agents finish.
+- **Send from your own mailbox:** connect Gmail or Outlook with a send-only OAuth scope (no refresh token, nothing stored). You review the email, tick an approval box, and the pack goes from your own address, so replies come back to you. Enable it by adding `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (and optionally `MS_CLIENT_ID` / `MS_CLIENT_SECRET`) plus `APP_URL` to the Streamlit secrets. The redirect URI to register is the app URL with a trailing slash.
+
 ## Why it is useful
 Medical bills regularly contain errors, and many denied claims are never appealed. BillFighter turns a confusing document into: a list of possible errors with dollar amounts, a plain-language explanation of each denial code, ready-to-edit letters, a phone script and a deadline checklist.
 

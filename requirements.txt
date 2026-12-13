@@ -8,3 +8,9 @@ python-docx
 pandas
 altair
 langfuse>=2.50
+Pillow
+numpy
+opencv-python-headless
+onnxruntime
+rapidocr-onnxruntime; python_version < "3.13"
+rapidocr; python_version >= "3.13"
