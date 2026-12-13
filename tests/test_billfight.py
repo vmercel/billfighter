@@ -134,3 +134,8 @@ def test_decision_options_recorded_and_scored():
     g = scoring.golden()
     assert g["finding_recall"] == 1.0 and g["false_positive"] == 0.0 and g["no_pii_leak"] == 1.0
     assert "Product evals" in scoring.report_md("x", scoring.DESCR)
+
+
+def test_resend_configured_flag():
+    from billfight import delivery
+    assert delivery.smtp_configured({"RESEND_API_KEY": "re_x"}) and not delivery.smtp_configured({})
