@@ -101,3 +101,19 @@ def test_budget_stop(monkeypatch):
     from billfight.config import Settings
     monkeypatch.setattr(llm, "settings", lambda: Settings(run_max_tokens=10))
     assert runner.run(str(uuid.uuid4()), SAMPLE, []).get("outcome", "").startswith("budget_exceeded")
+
+
+def test_delivery_pack_and_email():
+    import io
+    import zipfile
+
+    from billfight import delivery
+    v = runner.run(str(uuid.uuid4()), SAMPLE, ["Sam Example"])
+    files = delivery.build_files(v["result"], {"appeal": "EDITED LETTER BODY"})
+    assert {"appeal_letter.docx", "billing_dispute_letter.docx", "action_plan.docx"} == set(files)
+    assert zipfile.ZipFile(io.BytesIO(delivery.build_zip(files))).testzip() is None
+    sent = []
+    delivery.send_pack("a@b.com", files, {"SMTP_USER": "x@y.com"}, sender=sent.append)
+    assert len(sent) == 1 and len(list(sent[0].iter_attachments())) == 3
+    with pytest.raises(ValueError):
+        delivery.send_pack("not-an-email", files, {}, sender=sent.append)
