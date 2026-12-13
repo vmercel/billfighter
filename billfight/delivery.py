@@ -56,12 +56,12 @@ def build_zip(files: dict[str, bytes]) -> bytes:
 
 def smtp_configured(secrets: dict | None = None) -> bool:
     c = _cfg(secrets)
-    return bool(c["host"] and c["user"] and c["password"])
+    return bool(c["resend"] or (c["host"] and c["user"] and c["password"]))
 
 
 def _cfg(secrets: dict | None) -> dict:
     g = lambda k, d="": (secrets or {}).get(k) or os.getenv(k, d)  # noqa: E731
-    return {"host": g("SMTP_HOST"), "port": int(g("SMTP_PORT", "587")), "user": g("SMTP_USER"), "password": g("SMTP_PASSWORD"), "from": g("SMTP_FROM") or g("SMTP_USER")}
+    return {"resend": g("RESEND_API_KEY"), "rfrom": g("RESEND_FROM", "BillFighter <billfighter@mdaics.org>"), "host": g("SMTP_HOST"), "port": int(g("SMTP_PORT", "587")), "user": g("SMTP_USER"), "password": g("SMTP_PASSWORD"), "from": g("SMTP_FROM") or g("SMTP_USER")}
 
 
 def send_pack(to: str, files: dict[str, bytes], secrets: dict | None = None, sender=None) -> None:
@@ -70,12 +70,22 @@ def send_pack(to: str, files: dict[str, bytes], secrets: dict | None = None, sen
     c = _cfg(secrets)
     msg = EmailMessage()
     msg["Subject"] = "Your BillFighter letter pack"
-    msg["From"], msg["To"] = c["from"], to
+    msg["From"], msg["To"] = c["from"] or c["rfrom"], to
     msg.set_content("Attached are your draft letters and action plan.\n\nFill in every [BRACKET] with your own details before sending. " + DISCLAIMER + "\n\nThis message was sent once and BillFighter does not keep a copy of your documents or your email address.")
     for n, data in files.items():
         msg.add_attachment(data, maintype="application", subtype="vnd.openxmlformats-officedocument.wordprocessingml.document", filename=n)
     if sender:  # test hook
         sender(msg)
+        return
+    if c["resend"]:
+        import base64
+        import json
+        import urllib.request
+        body = {"from": c["rfrom"], "to": [to], "subject": msg["Subject"], "text": msg.get_body().get_content(),
+                "attachments": [{"filename": n, "content": base64.b64encode(d).decode()} for n, d in files.items()]}
+        req = urllib.request.Request("https://api.resend.com/emails", json.dumps(body).encode(),
+                                     {"Authorization": f"Bearer {c['resend']}", "Content-Type": "application/json", "User-Agent": "billfighter/1.0"})
+        urllib.request.urlopen(req, timeout=30).read()
         return
     with smtplib.SMTP(c["host"], c["port"], timeout=30) as s:
         s.starttls()
