@@ -26,7 +26,7 @@ if mock_llm():
 st.session_state.setdefault("tid", None)
 st.session_state.setdefault("result", None)
 st.session_state.setdefault("doc_text", "")
-tab_main, tab_flow, tab_agents, tab_kb, tab_ops = st.tabs(["Fight my bill", "🧭 Flow", "🤖 Agents", "📖 Rules library", "Ops"])
+tab_main, tab_flow, tab_agents, tab_kb, tab_ops, tab_evals = st.tabs(["Fight my bill", "🧭 Flow", "🤖 Agents", "📖 Rules library", "Ops", "📊 Evals"])
 
 
 def run_live(tid: str, text: str, names: list[str]) -> None:
@@ -97,6 +97,16 @@ def _delivery_ui(r: dict) -> None:
             st.caption("Email delivery is not configured on this deployment, so use the download.")
 
 
+def _feedback(tid) -> None:
+    if tid and hasattr(st, "feedback"):
+        fb = st.feedback("thumbs", key=f"fb_{tid}")
+        if fb is not None and st.session_state.get(f"fb_sent_{tid}") != fb:
+            from billfight import scoring
+            scoring.record(tid, [("product", "user_feedback", float(fb), "thumbs")])
+            st.session_state[f"fb_sent_{tid}"] = fb
+            st.caption("Thanks, feedback recorded.")
+
+
 with tab_main:
     st.success("🔒 Privacy: names, SSN, phone, email, birth date, member/claim numbers and street addresses are removed on the server before any AI model sees your text. "
                "Your document and letters are never saved; they disappear when you close the tab. You fill in your personal details in the letters yourself.")
@@ -154,6 +164,7 @@ with tab_main:
                     txt = st.text_area("Letter", let["text"], height=420, key=f"letter_{k}", label_visibility="collapsed")
                     st.download_button("⬇ Download (.txt)", txt, file_name=f"{k}_letter.txt", key=f"dl_{k}")
         _delivery_ui(r)
+        _feedback(st.session_state.get("tid"))
         st.subheader("Next steps")
         for i, c in enumerate(r["checklist"], 1):
             st.markdown(f"**{i}.** {c['step']}  \n<small>{c['why']}</small>", unsafe_allow_html=True)
@@ -176,6 +187,14 @@ with tab_flow:
         m[3].metric("Cost", f"${sum(s['cost_usd'] for s in steps):.5f}")
         st.caption("Built from what actually executed. The strategist decides which letters to draft (none, one, or two in parallel) and the verifier can send a letter back for revision. Step records contain no personal data.")
         st.graphviz_chart(flow.build_dot(steps), width="stretch")
+        dec = [(i, s_) for i, s_ in enumerate(steps, 1) if s_.get("options")]
+        if dec:
+            st.subheader("🧠 Decisions: what was on the table")
+            st.caption("The system chose the green option. Rejected options are blurred; hover to reveal them and why they were ruled out.")
+            for i, s_ in dec:
+                with st.expander(f"{i}. {s_['node']} · {s_['summary']}", expanded=True):
+                    st.markdown(f"**Why:** {s_['reasoning']}")
+                    st.markdown(flow.options_html(s_["options"]), unsafe_allow_html=True)
         for i, s in enumerate(steps, 1):
             with st.expander(f"{flow.EMOJI[s['status']]} {i}. {s['node']} · {s['agent']} · {s['dur_ms']}ms"):
                 st.markdown(f"**Why:** {s['reasoning']}")
@@ -216,3 +235,28 @@ with tab_ops:
     if len(df):
         st.dataframe(df.assign(ts=pd.to_datetime(df.ts, unit="s")), width="stretch", hide_index=True)
     st.caption(f"Models: {settings().cheap_model} (extraction), {settings().strong_model} (letters). Run budget ${settings().run_max_usd}, day ${settings().daily_max_usd}.")
+
+
+with tab_evals:
+    from billfight import scoring
+    st.markdown("**What is measured.** Every run is scored automatically. *RAG evals* check retrieval and grounding. *Product evals* check whether the product did its job "
+                "(success, verifier pass rate, cost, latency, feedback). Scores are saved locally and, when Langfuse keys are set, attached to that run's Langfuse trace.")
+    sm = scoring.summary()
+    if sm.empty:
+        st.info("No scored runs yet. Run the app once and the metrics appear here.")
+    else:
+        st.dataframe(sm, width="stretch", hide_index=True)
+        st.caption("Per-run scores (latest runs)")
+        st.dataframe(scoring.per_run(), width="stretch")
+        md = scoring.report_md("BillFighter", scoring.DESCR)
+        st.download_button("⬇ Download eval report (.md)", md, file_name="eval_report.md", key="dl_eval_report")
+        with st.expander("Preview the report, with what each metric means"):
+            st.markdown(md)
+    if st.button("Run the golden bill set now (offline evals)", key="run_golden"):
+        with st.spinner("Running a synthetic bill with planted errors and a clean bill..."):
+            st.session_state["golden"] = scoring.golden()
+        st.rerun()
+    if st.session_state.get("golden"):
+        st.success("Golden set: " + ", ".join(f"{k}={v}" for k, v in st.session_state["golden"].items()))
+    st.markdown("**In Langfuse:** open *Tracing*, pick a trace, then the *Scores* tab. For the aggregate view use *Scores* in the left menu and filter by name "
+                "(`rag.*`, `product.*`" + (", `offline.*`" if True else "") + "). Scores appear a few seconds after the run.")

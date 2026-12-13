@@ -1,5 +1,8 @@
 # BillFighter
 
+![System architecture](assets/architecture.png)
+
+
 Find billing errors and fight insurance denials. Paste or upload a medical bill, an explanation of benefits (EOB) or a denial letter. A team of agents audits it, explains the denial codes, and drafts an appeal letter and a billing-dispute letter where warranted. Every rule a letter cites comes from a curated library of public sources, and a verifier blocks anything it cannot trace.
 
 **Live app:** https://billfighter.streamlit.app
@@ -37,3 +40,15 @@ pip install -r requirements.txt
 export GROQ_API_KEY=...   # omit for the mock LLM
 streamlit run app.py
 ```
+
+## Evals and monitoring
+Every run is scored automatically, in two families, and the scores are stored locally and attached to the run's Langfuse trace (when `LANGFUSE_*` keys are set).
+
+- **RAG evals** (`rag.*`): retrieval and grounding quality, measured from what the run retrieved, cited and verified. `kb_citation_validity`, `rule_citation_rate`.
+- **Product evals** (`product.*`): did the product do its job? `task_success`, verifier revisions, cost, latency, tokens, and real feedback (a thumbs up or down on each result).
+- **Offline golden set** (`offline.*`): a synthetic bill with planted errors and a clean bill; `finding_recall`, `false_positive`, `denial_recall`, `letters_verified`, `no_pii_leak`. Run it from the Evals tab.
+
+Open the **Evals** tab for the live table, per-run scores and a downloadable markdown report. In Langfuse: *Tracing -> a trace -> Scores*, or *Scores* in the left menu filtered by name (`rag.*`, `product.*`). Code: `billfight/scoring.py`.
+
+## Decisions are visible
+The **Flow** tab draws the graph that actually ran. At every decision step (extractor, rules retriever, strategist, verifier) it records the options that were on the table: the chosen one is green, the rest are blurred (hover to reveal) with the reason each was ruled out. The same options appear in the graph as an "options considered" card next to the decision node.
