@@ -139,3 +139,68 @@ def test_decision_options_recorded_and_scored():
 def test_resend_configured_flag():
     from billfight import delivery
     assert delivery.smtp_configured({"RESEND_API_KEY": "re_x"}) and not delivery.smtp_configured({})
+
+
+# ---- insurance card + own-mailbox sending ----
+def test_card_parse_and_fill():
+    from billfight import card
+    c = card.parse_card("Northstar Health Plan\nMember Name: Sam Example\nMember ID: NHP445210\nGroup No:88341\nRx BIN:610279 Rx PCN:ADV\nMember Services:800-555-0142")
+    assert c["member_id"] == "NHP445210" and c["group"] == "88341" and c["member_name"] == "Sam Example"
+    assert c["payer"] == "Northstar Health Plan" and c["payer_phone"] == "(800) 555-0142" and c["rx_bin"] == "610279"
+    out = card.apply_to_letter("Dear [INSURER NAME], I am [YOUR NAME], ID [MEMBER ID], claim [CLAIM NUMBER].", c)
+    assert "NHP445210" in out and "Sam Example" in out and "[CLAIM NUMBER]" in out
+
+
+def test_card_ocr_real_image():
+    import io
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    from billfight import card
+    try:
+        f = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 30)
+    except OSError:
+        return
+    im = Image.new("RGB", (900, 300), "white")
+    d = ImageDraw.Draw(im)
+    d.text((30, 30), "Member ID: NHP445210", fill="black", font=f)
+    d.text((30, 120), "Group No: 88341", fill="black", font=f)
+    b = io.BytesIO()
+    im.save(b, "PNG")
+    try:
+        c = card.parse_card(card.ocr_image(b.getvalue()))
+    except RuntimeError:
+        return
+    assert c["member_id"] == "NHP445210"
+
+
+def test_oauth_flow_and_send(monkeypatch):
+    import base64
+    import json
+    import time
+    from urllib.parse import parse_qs, urlparse
+
+    from billfight import mailer
+    sec = {"GOOGLE_CLIENT_ID": "cid", "GOOGLE_CLIENT_SECRET": "cs", "APP_URL": "https://x.streamlit.app"}
+    assert mailer.configured(sec, "google") and not mailer.configured(sec, "microsoft")
+    url, state = mailer.start("google", sec)
+    q = parse_qs(urlparse(url).query)
+    assert q["state"] == [state] and "gmail.send" in q["scope"][0] and q["redirect_uri"] == ["https://x.streamlit.app/"]
+    assert "offline" not in url  # no refresh token requested
+    idt = "a." + base64.urlsafe_b64encode(json.dumps({"email": "me@gmail.com"}).encode()).decode().rstrip("=") + ".c"
+    with pytest.raises(ValueError):
+        mailer.handle_callback("code", "g.unknown", sec, http=lambda *a: {})
+    assert mailer.handle_callback("code", state, sec, http=lambda u, d, h: {"access_token": "AT", "id_token": idt, "expires_in": 3600}) == "me@gmail.com"
+    tok = mailer.claim(state)
+    assert tok["access_token"] == "AT" and mailer.claim(state) is None  # single use
+    sent = {}
+    mailer.send(tok, "appeals@payer.com", "Subj", "Body", {"a_letter.docx": b"x"}, http=lambda u, d, h: sent.update(u=u, d=d, h=h) or {})
+    raw = base64.urlsafe_b64decode(sent["d"]["raw"]).decode(errors="ignore")
+    assert sent["h"]["Authorization"] == "Bearer AT" and "To: appeals@payer.com" in raw and "From: me@gmail.com" in raw and "a_letter.docx" in raw
+    with pytest.raises(ValueError):
+        mailer.send(tok, "bad", "s", "b", {}, http=lambda *a: {})
+    with pytest.raises(PermissionError):
+        mailer.send({**tok, "exp": time.time() - 1}, "a@b.com", "s", "b", {}, http=lambda *a: {})
+    ms = {"provider": "microsoft", "access_token": "M", "email": "o@outlook.com", "exp": time.time() + 99}
+    mailer.send(ms, "a@b.com", "S", "B", {"x.docx": b"y"}, http=lambda u, d, h: sent.update(u=u, d=d) or {})
+    assert sent["u"].endswith("/me/sendMail") and sent["d"]["message"]["attachments"][0]["name"] == "x.docx"
