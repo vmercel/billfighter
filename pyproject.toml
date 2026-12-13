@@ -1,0 +1,14 @@
+[tool.ruff]
+line-length = 180
+target-version = "py310"
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008"]
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff.lint.per-file-ignores]
+"billfight/*.py" = ["E501", "E731"]
+"tests/*.py" = ["E501"]
+"app.py" = ["E501"]

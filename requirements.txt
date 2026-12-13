@@ -1,0 +1,8 @@
+streamlit>=1.40
+langgraph>=0.2
+langchain-core
+langchain-groq
+pydantic>=2
+pypdf
+pandas
+altair
