@@ -68,6 +68,35 @@ def read_upload(f) -> str:
     return f.read().decode("utf-8", errors="ignore")
 
 
+def _delivery_ui(r: dict) -> None:
+    from billfight import delivery
+    edited = {k: st.session_state.get(f"letter_{k}") for k in r["letters"]}
+    files = delivery.build_files(r, edited)
+    st.subheader("Get your pack")
+    c1, c2 = st.columns(2)
+    c1.download_button("⬇ Download all (.zip of Word files)", delivery.build_zip(files), file_name="billfighter_pack.zip", key="dl_zip")
+    try:
+        sec = dict(st.secrets)
+    except Exception:  # noqa: BLE001
+        sec = {}
+    with c2:
+        if delivery.smtp_configured(sec):
+            to = st.text_input("Email the pack to me", placeholder="you@example.com", key="mail_to")
+            if st.button("✉ Send", key="mail_send"):
+                n = st.session_state.get("mail_n", 0)
+                if n >= delivery.MAX_SENDS_PER_SESSION:
+                    st.warning("Email limit reached for this session. Use the download instead.")
+                else:
+                    try:
+                        delivery.send_pack(to, files, sec)
+                        st.session_state["mail_n"] = n + 1
+                        st.success("Sent. Check your inbox (and spam). Your address is not stored.")
+                    except Exception as e:  # noqa: BLE001
+                        st.error(f"Could not send: {type(e).__name__}. Use the download instead.")
+        else:
+            st.caption("Email delivery is not configured on this deployment, so use the download.")
+
+
 with tab_main:
     st.success("🔒 Privacy: names, SSN, phone, email, birth date, member/claim numbers and street addresses are removed on the server before any AI model sees your text. "
                "Your document and letters are never saved; they disappear when you close the tab. You fill in your personal details in the letters yourself.")
@@ -124,6 +153,7 @@ with tab_main:
                 with t:
                     txt = st.text_area("Letter", let["text"], height=420, key=f"letter_{k}", label_visibility="collapsed")
                     st.download_button("⬇ Download (.txt)", txt, file_name=f"{k}_letter.txt", key=f"dl_{k}")
+        _delivery_ui(r)
         st.subheader("Next steps")
         for i, c in enumerate(r["checklist"], 1):
             st.markdown(f"**{i}.** {c['step']}  \n<small>{c['why']}</small>", unsafe_allow_html=True)
