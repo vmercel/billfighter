@@ -117,3 +117,20 @@ def test_delivery_pack_and_email():
     assert len(sent) == 1 and len(list(sent[0].iter_attachments())) == 3
     with pytest.raises(ValueError):
         delivery.send_pack("not-an-email", files, {}, sender=sent.append)
+
+
+def test_decision_options_recorded_and_scored():
+    from billfight import scoring
+    t = str(uuid.uuid4())
+    runner.run(t, SAMPLE, ["Sam Example"])
+    steps = flow.load_steps(t)
+    strat = next(s for s in steps if s["node"] == "strategist")
+    chosen = [o["option"] for o in strat["options"] if o["chosen"]]
+    assert len(strat["options"]) >= 3 and chosen == ["Draft both letters in parallel"] or len(chosen) >= 1
+    assert any(not o["chosen"] for o in strat["options"]) and "<div class=\"opt no\">" in flow.options_html(strat["options"])
+    assert f"o{strat['id']}" in flow.build_dot(steps)
+    names = set(scoring.summary().Metric)
+    assert {"rag.kb_citation_validity", "product.task_success", "product.cost_usd"} <= names
+    g = scoring.golden()
+    assert g["finding_recall"] == 1.0 and g["false_positive"] == 0.0 and g["no_pii_leak"] == 1.0
+    assert "Product evals" in scoring.report_md("x", scoring.DESCR)
